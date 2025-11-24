@@ -16,18 +16,26 @@ import {
 @Injectable()
 export class ShopifyService {
   private readonly logger = new Logger(ShopifyService.name);
-  private readonly axiosInstance: AxiosInstance;
+  private readonly axiosInstance: AxiosInstance | null;
   private readonly shopifyStoreUrl: string;
   private readonly apiVersion: string;
+  private readonly isConfigured: boolean;
 
   constructor(private configService: ConfigService) {
     this.shopifyStoreUrl = this.configService.get<string>('SHOPIFY_STORE_URL') || '';
     const accessToken = this.configService.get<string>('SHOPIFY_ACCESS_TOKEN') || '';
     this.apiVersion = this.configService.get<string>('SHOPIFY_API_VERSION') || '2024-01';
 
-    if (!this.shopifyStoreUrl || !accessToken) {
-      this.logger.error('Shopify credentials not configured properly');
-      throw new Error('Missing SHOPIFY_STORE_URL or SHOPIFY_ACCESS_TOKEN');
+    // Check if credentials are configured
+    this.isConfigured = !!(this.shopifyStoreUrl && accessToken);
+
+    if (!this.isConfigured) {
+      this.logger.warn(
+        '⚠️ Shopify credentials not configured. Service will not be functional until ' +
+        'SHOPIFY_STORE_URL and SHOPIFY_ACCESS_TOKEN environment variables are provided.',
+      );
+      this.axiosInstance = null;
+      return;
     }
 
     // Initialize axios instance with Shopify API configuration
@@ -40,7 +48,26 @@ export class ShopifyService {
       timeout: 10000, // 10 second timeout
     });
 
-    this.logger.log(`Shopify service initialized for store: ${this.shopifyStoreUrl}`);
+    this.logger.log(`✅ Shopify service initialized for store: ${this.shopifyStoreUrl}`);
+  }
+
+  /**
+   * Throws an error if Shopify credentials are not configured
+   * Should be called at the start of every method that requires Shopify API access
+   */
+  private ensureConfigured(): void {
+    if (!this.isConfigured || !this.axiosInstance) {
+      this.logger.error('Attempted to use Shopify service without credentials configured');
+      throw new HttpException(
+        {
+          message: 'Shopify service is not configured',
+          details: 'Missing SHOPIFY_STORE_URL or SHOPIFY_ACCESS_TOKEN environment variables. ' +
+                  'Please configure these variables and restart the service.',
+          statusCode: HttpStatus.SERVICE_UNAVAILABLE,
+        },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
   }
 
   /**
@@ -49,10 +76,12 @@ export class ShopifyService {
    * @returns Customer object if exists, null otherwise
    */
   async checkCustomerExists(email: string): Promise<ShopifyCustomerResponse['customer'] | null> {
+    this.ensureConfigured();
+    
     try {
       this.logger.log(`Checking if customer exists: ${email}`);
 
-      const response = await this.axiosInstance.get<ShopifyCustomerSearchResponse>(
+      const response = await this.axiosInstance!.get<ShopifyCustomerSearchResponse>(
         '/customers/search.json',
         {
           params: {
@@ -87,6 +116,8 @@ export class ShopifyService {
     email: string,
     phone?: string,
   ): Promise<ShopifyCustomerResponse['customer']> {
+    this.ensureConfigured();
+    
     try {
       this.logger.log(`Creating new customer: ${email}`);
 
@@ -104,7 +135,7 @@ export class ShopifyService {
 
       this.logger.debug(`Customer data: ${JSON.stringify(customerData, null, 2)}`);
 
-      const response = await this.axiosInstance.post<ShopifyCustomerResponse>(
+      const response = await this.axiosInstance!.post<ShopifyCustomerResponse>(
         '/customers.json',
         customerData,
       );
@@ -129,6 +160,8 @@ export class ShopifyService {
     customerId: number,
     existingTags: string,
   ): Promise<ShopifyCustomerResponse['customer']> {
+    this.ensureConfigured();
+    
     try {
       this.logger.log(`Updating tags for customer ID: ${customerId}`);
 
@@ -147,7 +180,7 @@ export class ShopifyService {
         ? `${existingTags}, early_adopter_pro`
         : 'early_adopter_pro';
 
-      const response = await this.axiosInstance.put<ShopifyCustomerResponse>(
+      const response = await this.axiosInstance!.put<ShopifyCustomerResponse>(
         `/customers/${customerId}.json`,
         {
           customer: {
